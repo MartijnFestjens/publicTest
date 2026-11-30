@@ -7,58 +7,60 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
 <style>
 :root{color-scheme:dark}
-html,body{height:100%;margin:0;background:#1a6a38;overflow:hidden;font:600 13px "Avenir Next","Segoe UI",system-ui,sans-serif}
-#map{position:fixed;inset:0;background:#1a6a38}
-/* Cartoon look: tiles are flattened to a few dark-green bands by the SVG filter below */
-.leaflet-tile-pane{filter:url(#toon)}
+html,body{height:100%;margin:0;background:#06140d;overflow:hidden;font:600 13px "Avenir Next","Segoe UI",system-ui,sans-serif}
+#map{position:fixed;inset:0;background:#06140d}
+.leaflet-tile-pane{filter:url(#tint)}              /* recolors the label-free tiles into dark greens */
 #fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:500}
-#note{position:fixed;z-index:1000;left:50%;transform:translateX(-50%);top:calc(12px + env(safe-area-inset-top,0px));background:rgba(8,32,20,.82);color:#d9ffe5;padding:8px 14px;border-radius:20px;opacity:0;transition:opacity .3s;pointer-events:none;max-width:90%;text-align:center}
+#note{position:fixed;z-index:1000;left:50%;transform:translateX(-50%);top:calc(12px + env(safe-area-inset-top,0px));background:rgba(4,20,12,.85);color:#d9ffe5;padding:8px 14px;border-radius:20px;opacity:0;transition:opacity .3s;pointer-events:none;max-width:90%;text-align:center}
 #note.show{opacity:1}
-.credit{position:fixed;z-index:1000;right:6px;bottom:calc(4px + env(safe-area-inset-bottom,0px));font-size:10px;color:#9fd8b2}
-.credit a{color:#9fd8b2}
+#coords{position:fixed;z-index:1000;left:10px;bottom:calc(8px + env(safe-area-inset-bottom,0px));background:rgba(4,20,12,.8);color:#d9ffe5;padding:7px 11px;border-radius:12px;font:600 12px ui-monospace,Menlo,Consolas,monospace;line-height:1.5;pointer-events:none}
+#coords small{display:block;color:#8fcfa5;font-size:11px}
+.credit{position:fixed;z-index:1000;right:6px;bottom:calc(4px + env(safe-area-inset-bottom,0px));font-size:10px;color:#7fb893}
+.credit a{color:#7fb893}
 </style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <filter id="toon" color-interpolation-filters="sRGB">
-    <!-- 1) luminance, 2) stretch the light OSM range, 3) snap to 6 flat green bands -->
+  <filter id="tint" color-interpolation-filters="sRGB">
+    <!-- 1) luminance  2) stretch the light range  3) look up a dark green ramp.
+         Order of the ramp (dark -> light): water, buildings, woods, land, roads.
+         If a feature looks wrong, tweak the stretch (slope/intercept) or the table values. -->
     <feColorMatrix type="matrix" values=".2126 .7152 .0722 0 0  .2126 .7152 .0722 0 0  .2126 .7152 .0722 0 0  0 0 0 1 0"/>
     <feComponentTransfer>
-      <feFuncR type="linear" slope="4" intercept="-3"/><feFuncG type="linear" slope="4" intercept="-3"/><feFuncB type="linear" slope="4" intercept="-3"/>
+      <feFuncR type="linear" slope="4.55" intercept="-3.55"/><feFuncG type="linear" slope="4.55" intercept="-3.55"/><feFuncB type="linear" slope="4.55" intercept="-3.55"/>
     </feComponentTransfer>
     <feComponentTransfer>
-      <!-- bands, dark to light: water, buildings, ..., land, roads -->
-      <feFuncR type="discrete" tableValues=".039 .055 .071 .086 .102 .373"/>
-      <feFuncG type="discrete" tableValues=".165 .227 .290 .353 .416 .761"/>
-      <feFuncB type="discrete" tableValues=".141 .165 .180 .196 .220 .478"/>
+      <feFuncR type="table" tableValues=".02 .03 .05 .04 .06 .08 .09 .30 .62"/>
+      <feFuncG type="table" tableValues=".08 .10 .14 .19 .20 .22 .25 .55 .90"/>
+      <feFuncB type="table" tableValues=".10 .11 .11 .10 .12 .14 .16 .38 .70"/>
     </feComponentTransfer>
   </filter>
 </svg>
 <div id="map"></div>
 <canvas id="fx"></canvas>
 <div id="note"></div>
-<div class="credit">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></div>
+<div id="coords">--<small>searching…</small></div>
+<div class="credit">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 /* ============================================================
-   HEXSTRIDE MINIMAL
-   Real map + owned hexes + your dot. GPS is used automatically.
-   Desktop testing: press WASD / arrows (Shift = run), then click the map to walk there.
-   Add ?reset to the URL to wipe saved hexes.
-   Hexes live in Web Mercator meters, so they stay glued to streets.
+   HEXSTRIDE DISCOVER
+   Dark label-free map. Owned hexes "reveal" the lit-up map; everything else stays dark.
+   GPS is used automatically. Desktop test: WASD / arrows (Shift = run), then click to walk.
+   Add ?reset to the URL to wipe saved hexes. Hexes live in Web Mercator meters.
    ============================================================ */
 
 // ---- TUNING ----------------------------------------------------
 const S_M = 35;                 // hex size (center to corner) in true meters, ~60 m wide
 const REACH_M = 30;             // hexes whose center is within this distance get captured
-const SIM_SPEED = 12;           // sim walk speed in m/s (8x real so you can test fast)
-const ACC_MAX = 40;             // ignore GPS fixes worse than this (meters)
+const SIM_SPEED = 12;           // test-mode walk speed in m/s
+const ACC_MAX = 40;             // GPS fixes worse than this show the dot but don't capture
 const MAX_JUMP_MPS = 15;        // ignore fixes implying faster travel (GPS glitches)
-const DEFAULT_START = { lat: 50.8466, lng: 4.3528 };   // only used before a first GPS fix
-const SAVE_KEY = "hexstride.min1";
-// Colors
-const HEX_FILL = "rgba(255,209,102,.6)", HEX_EDGE = "#fff1c2", HEX_SHADOW = "rgba(8,30,18,.55)";
+const DEFAULT_START = { lat: 50.8466, lng: 4.3528 };   // only used before the first GPS fix
+const SAVE_KEY = "hexstride.discover1";
+const DARKNESS = "rgba(2,10,6,.62)";                   // overlay on undiscovered map
+const REVEAL_TINT = "rgba(170,255,200,.10)", HEX_EDGE = "rgba(200,255,220,.55)";
 
 // ---- PROJECTION + HEX MATH ----------------------------------------
 const SM = L.Projection.SphericalMercator, SQ3 = Math.sqrt(3), $ = id => document.getElementById(id);
@@ -78,32 +80,23 @@ function mToHex(x, y) {
 const NEIGH = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
 
 // ---- STATE + SAVING ------------------------------------------------------
-let hexes = new Map(), p, gp = null, lastFix = null, mode = "gps", target = null, pulses = [], flash = new Map();
-let dirty = false, followOn = true, dragEndAt = 0;
+let hexes = new Map(), p, gp = null, gpsGood = false, accNow = null, mode = "gps", target = null, pulses = [], flash = new Map();
+let dirty = false, followOn = true, dragEndAt = 0, lastFix = null, saveT = 0;
 const keys = new Set(), cam = { x: 0, y: 0 };
 
-function save() {
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ lat0, hexes: [...hexes.keys()], p })); dirty = false; } catch (e) {}
-}
+function save() { try { localStorage.setItem(SAVE_KEY, JSON.stringify({ lat0, hexes: [...hexes.keys()], p })); dirty = false; } catch (e) {} }
 function addHex(q, r) {
   const k = key(q, r); if (hexes.has(k)) return false;
   const c = hexToM(q, r); hexes.set(k, { q, r, x: c.x, y: c.y }); dirty = true; return true;
 }
-function seed(x, y) {                               // starter cluster: one hex + its 6 neighbours
-  const h = mToHex(x, y); addHex(h.q, h.r); NEIGH.forEach(([a, b]) => addHex(h.q + a, h.r + b));
-}
+function seed(x, y) { const h = mToHex(x, y); addHex(h.q, h.r); NEIGH.forEach(([a, b]) => addHex(h.q + a, h.r + b)); }  // starter cluster
 function load() {
   if (location.search.includes("reset")) try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
   let d = null; try { d = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) {}
-  if (d && d.hexes) {
-    setGrid(d.lat0); d.hexes.forEach(k => addHex(...k.split(",").map(Number))); p = d.p; dirty = false;
-  } else {
-    setGrid(DEFAULT_START.lat); p = toMerc(DEFAULT_START.lat, DEFAULT_START.lng); seed(p.x, p.y); save();
-  }
+  if (d && d.hexes) { setGrid(d.lat0); d.hexes.forEach(k => addHex(...k.split(",").map(Number))); p = d.p; dirty = false; }
+  else { setGrid(DEFAULT_START.lat); p = toMerc(DEFAULT_START.lat, DEFAULT_START.lng); seed(p.x, p.y); save(); }
   cam.x = p.x; cam.y = p.y;
 }
-
-// ---- NOTICE (small pill, only when there's something to say) ----------------
 let noteT; function note(t, ms) {
   const n = $("note"); if (!t) return n.classList.remove("show");
   n.textContent = t; n.classList.add("show"); clearTimeout(noteT); if (ms) noteT = setTimeout(() => n.classList.remove("show"), ms);
@@ -112,8 +105,10 @@ let noteT; function note(t, ms) {
 // ---- MAP -----------------------------------------------------------------------
 const map = L.map("map", { zoomControl: false, attributionControl: false, zoomAnimation: false, markerZoomAnimation: false,
   doubleClickZoom: false, minZoom: 13, maxZoom: 19, zoomSnap: 1 });
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19 }).addTo(map);
-map.on("dragstart", () => followOn = false);        // let people look around; re-follow after a few seconds
+// CARTO "Voyager" without labels: roads, buildings, woods, water and nothing else
+L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png",
+  { subdomains: "abcd", maxZoom: 19, detectRetina: true }).addTo(map);
+map.on("dragstart", () => followOn = false);        // look around freely, re-follow after 6 s
 map.on("dragend", () => dragEndAt = performance.now() / 1000);
 map.on("click", e => { if (mode === "sim") target = toMerc(e.latlng.lat, e.latlng.lng); });
 
@@ -131,18 +126,20 @@ function startGps() {
 function fallback(msg) { mode = "sim"; note(msg, 6000); }
 function onFix(pos) {
   if (mode !== "gps") return;
-  const c = pos.coords, now = pos.timestamp / 1000;
-  if (c.accuracy > ACC_MAX) return note("Weak GPS (±" + Math.round(c.accuracy) + " m). Press a WASD key to test without GPS.");
-  const m = toMerc(c.latitude, c.longitude);
-  if (lastFix) {                                    // glitch filter
+  const c = pos.coords, now = pos.timestamp / 1000, m = toMerc(c.latitude, c.longitude); accNow = c.accuracy;
+  if (c.accuracy > ACC_MAX) {                       // rough fix: put the dot in the right place, but don't capture yet
+    if (!gpsGood) { gp = m; if (!lastFix) { p = { x: m.x, y: m.y }; cam.x = m.x; cam.y = m.y; followOn = true; lastFix = { x: m.x, y: m.y, t: now, skips: 0 }; } }
+    return note("Weak GPS (±" + Math.round(c.accuracy) + " m). Capturing starts at ±" + ACC_MAX + " m. Press a WASD key to test without GPS.");
+  }
+  if (gpsGood && lastFix) {                         // glitch filter
     const dm = Math.hypot(m.x - lastFix.x, m.y - lastFix.y) / K, dt = Math.max(.5, now - lastFix.t);
     if (dm / dt > MAX_JUMP_MPS && lastFix.skips++ < 3) return;
   }
-  if (!gp) {                                        // first fix: snap there; re-anchor if nothing real was captured yet
-    p = { x: m.x, y: m.y }; cam.x = m.x; cam.y = m.y; followOn = true;
+  if (!gpsGood) {                                   // first good fix: snap there, re-anchor an untouched map or seed a new cluster
+    gpsGood = true; p = { x: m.x, y: m.y }; cam.x = m.x; cam.y = m.y; followOn = true;
     if (hexes.size <= 7) { hexes = new Map(); setGrid(c.latitude); seed(m.x, m.y); }
-    else if (![...hexes.values()].some(h => Math.hypot(h.x - m.x, h.y - m.y) < 20 * SZ)) seed(m.x, m.y);   // far from old territory
-    save(); note("");
+    else if (![...hexes.values()].some(h => Math.hypot(h.x - m.x, h.y - m.y) < 20 * SZ)) seed(m.x, m.y);
+    save();
   }
   gp = m; lastFix = { x: m.x, y: m.y, t: now, skips: 0 }; note("");
 }
@@ -178,7 +175,7 @@ function update(dt, now) {
   } else if (gp) {                                  // glide the dot toward the latest GPS fix
     const k = 1 - Math.exp(-6 * dt); p.x += (gp.x - p.x) * k; p.y += (gp.y - p.y) * k;
   }
-  if (mode === "sim" || gp) {                       // capture hexes within reach
+  if (mode === "sim" || gpsGood) {                  // capture hexes within reach
     const c0 = mToHex(p.x, p.y), reach = REACH_M * K;
     for (let dq = -2; dq <= 2; dq++) for (let dr = -2; dr <= 2; dr++) {
       const q = c0.q + dq, r = c0.r + dr; if (hexes.has(key(q, r))) continue;
@@ -194,7 +191,6 @@ function update(dt, now) {
     if (Math.abs(ll.lat - cur.lat) + Math.abs(ll.lng - cur.lng) > 1e-9) map.setView(ll, map.getZoom(), { animate: false });
   }
 }
-let saveT = 0;
 
 // ---- RENDERING (canvas overlay; merc -> screen is linear) ---------------------------------
 const cv = $("fx"), ctx = cv.getContext("2d"); let W, H, DPR;
@@ -205,35 +201,43 @@ const CORN = [...Array(6)].map((_, i) => { const a = Math.PI / 180 * (60 * i - 3
 function draw(now) {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.clearRect(0, 0, W, H);
   const ppm = map.options.crs.scale(map.getZoom()) / (2 * Math.PI * 6378137), o = map.latLngToContainerPoint([0, 0]);
-  const sx = x => o.x + x * ppm, sy = y => o.y - y * ppm, size = SZ * ppm - 1.5, depth = Math.max(2, size * .1);
+  const sx = x => o.x + x * ppm, sy = y => o.y - y * ppm, size = SZ * ppm;
   const hex = (cx, cy, s) => { CORN.forEach(([a, b], i) => i ? ctx.lineTo(cx + a * s, cy + b * s) : ctx.moveTo(cx + a * s, cy + b * s)); ctx.closePath(); };
   const vis = [];
   for (const h of hexes.values()) { const x = sx(h.x), y = sy(h.y); if (x > -size * 2 && x < W + size * 2 && y > -size * 2 && y < H + size * 2) vis.push([x, y, h]); }
 
-  ctx.lineJoin = "round";
-  ctx.beginPath(); vis.forEach(([x, y]) => hex(x, y + depth, size));            // cartoon depth: offset shadow
-  ctx.fillStyle = HEX_SHADOW; ctx.fill(); ctx.strokeStyle = HEX_SHADOW; ctx.lineWidth = 3; ctx.stroke();
-  ctx.beginPath(); vis.forEach(([x, y]) => hex(x, y, size));                     // hex tops
-  ctx.fillStyle = HEX_FILL; ctx.fill(); ctx.strokeStyle = HEX_EDGE; ctx.lineWidth = Math.max(1.5, size * .06); ctx.stroke();
-  for (const [x, y, h] of vis) {                                                  // brief white flash on capture
+  ctx.fillStyle = DARKNESS; ctx.fillRect(0, 0, W, H);                            // darken the whole map...
+  ctx.beginPath(); vis.forEach(([x, y]) => hex(x, y, size + .5));                // ...then cut out the discovered hexes
+  ctx.globalCompositeOperation = "destination-out"; ctx.fillStyle = "#000"; ctx.fill();
+  ctx.globalCompositeOperation = "source-over"; ctx.fillStyle = REVEAL_TINT; ctx.fill();   // discovered area looks lighter
+  ctx.lineJoin = "round"; ctx.strokeStyle = HEX_EDGE; ctx.lineWidth = Math.max(1.2, size * .04); ctx.stroke();
+  for (const [x, y, h] of vis) {                                                  // brief flash when a hex is discovered
     const t = flash.get(key(h.q, h.r)); if (t === undefined) continue;
     const a = 1 - (now - t) / 1; if (a <= 0) { flash.delete(key(h.q, h.r)); continue; }
-    ctx.beginPath(); hex(x, y, size); ctx.fillStyle = `rgba(255,255,255,${a * .7})`; ctx.fill();
+    ctx.beginPath(); hex(x, y, size); ctx.fillStyle = `rgba(220,255,235,${a * .55})`; ctx.fill();
   }
-  for (const q of pulses) {                                                       // expanding ring on capture
-    const k = q.t / .8; ctx.strokeStyle = `rgba(255,255,255,${1 - k})`; ctx.lineWidth = 3 * (1 - k) + 1;
+  for (const q of pulses) {                                                       // expanding ring
+    const k = q.t / .8; ctx.strokeStyle = `rgba(220,255,235,${1 - k})`; ctx.lineWidth = 3 * (1 - k) + 1;
     ctx.beginPath(); hex(sx(q.x), sy(q.y), size * (.7 + k * .9)); ctx.stroke();
   }
-  // the player dot
-  const px = sx(p.x), py = sy(p.y), pr = 1 + Math.sin(now * 3.5) * .12;
+  const px = sx(p.x), py = sy(p.y), pr = 1 + Math.sin(now * 3.5) * .12;           // the player dot
   ctx.fillStyle = "rgba(255,255,255,.28)"; ctx.beginPath(); ctx.arc(px, py, 18 * pr, 0, 6.283); ctx.fill();
-  ctx.fillStyle = "#fff"; ctx.strokeStyle = "#0a2a1a"; ctx.lineWidth = 3.5; ctx.beginPath(); ctx.arc(px, py, 8, 0, 6.283); ctx.stroke(); ctx.fill();
+  ctx.fillStyle = "#fff"; ctx.strokeStyle = "#04140c"; ctx.lineWidth = 3.5; ctx.beginPath(); ctx.arc(px, py, 8, 0, 6.283); ctx.stroke(); ctx.fill();
   ctx.fillStyle = "#ff5d73"; ctx.beginPath(); ctx.arc(px, py, 4.5, 0, 6.283); ctx.fill();
+}
+
+// ---- COORDINATES READOUT (the dot's real lat/lng, so you can check it against your actual position) ----
+let coordT = 0;
+function updateCoords(now) {
+  if (now - coordT < .25) return; coordT = now;
+  const ll = toLatLng(p.x, p.y);
+  const src = mode === "sim" ? "test mode" : gpsGood ? "GPS ±" + Math.round(accNow) + " m" : accNow != null ? "rough ±" + Math.round(accNow) + " m, not capturing" : "searching for GPS…";
+  $("coords").innerHTML = ll.lat.toFixed(5) + ", " + ll.lng.toFixed(5) + "<small>" + src + "</small>";
 }
 
 // ---- LOOP --------------------------------------------------------------------------------
 let last = performance.now();
-function frame(t) { const dt = Math.min(.05, (t - last) / 1000); last = t; update(dt, t / 1000); draw(t / 1000); requestAnimationFrame(frame); }
+function frame(t) { const dt = Math.min(.05, (t - last) / 1000); last = t; update(dt, t / 1000); draw(t / 1000); updateCoords(t / 1000); requestAnimationFrame(frame); }
 addEventListener("beforeunload", save);
 document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
 load(); resize(); map.setView(toLatLng(p.x, p.y), 18); startGps(); requestAnimationFrame(frame);
