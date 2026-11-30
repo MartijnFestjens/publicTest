@@ -12,6 +12,7 @@ html,body{height:100%;margin:0;background:#0d2a1b;overflow:hidden;font:600 13px 
 #fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:5}
 #note{position:fixed;z-index:10;left:50%;transform:translateX(-50%);top:calc(12px + env(safe-area-inset-top,0px));background:rgba(4,20,12,.85);color:#d9ffe5;padding:8px 14px;border-radius:20px;opacity:0;transition:opacity .3s;pointer-events:none;max-width:90%;text-align:center}
 #note.show{opacity:1}
+#gpsBtn{position:fixed;z-index:10;left:50%;transform:translateX(-50%);top:calc(64px + env(safe-area-inset-top,0px));display:none;font:inherit;font-weight:700;color:#10201a;background:#e4f1ea;border:0;border-radius:22px;padding:11px 20px}
 #coords{position:fixed;z-index:10;left:10px;bottom:calc(8px + env(safe-area-inset-bottom,0px));background:rgba(4,20,12,.8);color:#d9ffe5;padding:7px 11px;border-radius:12px;font:600 12px ui-monospace,Menlo,Consolas,monospace;line-height:1.5;pointer-events:none}
 #coords small{display:block;color:#8fcfa5;font-size:11px}
 .credit{position:fixed;z-index:10;right:6px;bottom:calc(4px + env(safe-area-inset-bottom,0px));font-size:10px;color:#7fb893;text-align:right}
@@ -22,6 +23,7 @@ html,body{height:100%;margin:0;background:#0d2a1b;overflow:hidden;font:600 13px 
 <div id="map"></div>
 <canvas id="fx"></canvas>
 <div id="note"></div>
+<button id="gpsBtn">Enable location</button>
 <div id="coords">--<small>searching…</small></div>
 <div class="credit"><a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></div>
 
@@ -129,20 +131,33 @@ function restyle() {
 map.on("load", () => { restyle(); map.setPadding({ top: Math.round(innerHeight * LOOK_AHEAD), bottom: 0, left: 0, right: 0 }); });
 
 // ---- LIVE GPS ---------------------------------------------------------------------
+let watchId = null;
 function startGps() {
-  if (!navigator.geolocation) return fallback("No GPS in this browser.");
-  if (!window.isSecureContext) return fallback("GPS needs HTTPS.");
-  note("Searching for GPS…");
-  navigator.geolocation.watchPosition(onFix, e => {
-    if (e.code === 1) fallback("Location permission denied. Allow it in browser settings.");
-    else if (e.code === 2) note("GPS position unavailable. Try somewhere with a clearer sky.");
+  if (window.top !== window.self) return note("Open this page directly in your browser (it is inside another page).");
+  if (!navigator.geolocation) return note("This browser has no geolocation support.");
+  if (!window.isSecureContext) return note("GPS needs HTTPS. This page is on " + location.protocol + " (open it from an https:// address).");
+  if (/FBAN|FBAV|Instagram|Snapchat|Line\/|Twitter|; wv\)/i.test(navigator.userAgent)) note("In-app browsers often block location. Open this page in Safari or Chrome.");
+  else note("Searching for GPS…");
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = navigator.geolocation.watchPosition(onFix, e => {
+    if (e.code === 1) {
+      $("gpsBtn").style.display = "block";
+      note("Location is blocked. Allow it for this site (lock icon in the address bar, or site settings), make sure Location Services are on for your browser, then tap Enable location.");
+    } else if (e.code === 2) note("GPS position unavailable. Try somewhere with a clearer sky.");
   }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
   try { navigator.wakeLock && navigator.wakeLock.request("screen").catch(() => {}); } catch (e) {}
+  // If the browser never shows a prompt, offer a tap target (some browsers only prompt after a tap)
+  setTimeout(() => { if (!gp) $("gpsBtn").style.display = "block"; }, 4000);
 }
-function fallback(msg) { note(msg); }                     // no workaround: the player has to move in real life
+$("gpsBtn").onclick = () => { $("gpsBtn").style.display = "none"; startGps(); };
+// Ask the browser what the permission state is, to give a precise message
+try { navigator.permissions && navigator.permissions.query({ name: "geolocation" }).then(r => {
+  if (r.state === "denied") { $("gpsBtn").style.display = "block"; note("Location is blocked for this site. Allow it in your browser's site settings, then tap Enable location."); }
+  r.onchange = () => { if (r.state === "granted") startGps(); };
+}); } catch (e) {}
 function onFix(pos) {
   if (mode !== "gps") return;
-  const c = pos.coords, now = pos.timestamp / 1000, m = toMerc(c.latitude, c.longitude); accNow = c.accuracy;
+  const c = pos.coords, now = pos.timestamp / 1000, m = toMerc(c.latitude, c.longitude); accNow = c.accuracy; $("gpsBtn").style.display = "none";
   if (c.accuracy > ACC_MAX) {                       // rough fix: put the dot in the right place, but don't capture yet
     if (!gpsGood) {
       gp = m; if (!lastFix) { p = { x: m.x, y: m.y }; cam.x = m.x; cam.y = m.y; followOn = true; lastFix = { x: m.x, y: m.y, t: now, skips: 0 }; }
