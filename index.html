@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hexstride GPS</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+:root{color-scheme:dark;--ink:#e8f1ff;--dim:#8fa3c0;--hud:rgba(14,22,38,.78);--line:rgba(255,255,255,.1);--teal:#2de2c4;--amber:#ffb547;--bad:#ff6b6b}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:#0a111e;color:var(--ink);font:500 14px "Avenir Next","Segoe UI",system-ui,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+#map{position:fixed;inset:0;background:#0a111e}
+#fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:500}
+.hud{position:fixed;inset:0;z-index:1000;pointer-events:none;padding:calc(10px + env(safe-area-inset-top,0px)) 10px calc(8px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;justify-content:space-between}
+.card{background:var(--hud);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:18px;padding:10px 14px;pointer-events:auto}
+.top,.bottom{max-width:460px;margin:0 auto;width:100%}
+.seg{display:flex;background:rgba(255,255,255,.07);border-radius:13px;padding:3px;margin-bottom:9px}
+.seg button{border:0;background:transparent;box-shadow:none;padding:8px 6px;border-radius:10px;font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
+.stats b{display:block;font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.stats span,.sub span{color:var(--dim);font-size:11.5px}
+.sub{display:grid;grid-template-columns:1fr 1.6fr 1fr;gap:10px;align-items:center;margin-top:9px;padding-top:9px;border-top:1px solid var(--line)}
+.sub b{font-variant-numeric:tabular-nums;font-size:15px}
+.bar{height:7px;border-radius:4px;background:rgba(255,255,255,.1);overflow:hidden;margin-top:4px}
+.bar i{display:block;height:100%;width:100%;background:var(--teal);border-radius:4px}
+#gps{display:flex;gap:8px;align-items:center;margin-top:9px;padding-top:9px;border-top:1px solid var(--line);font-size:12.5px;color:var(--dim)}
+#gps i{width:9px;height:9px;border-radius:50%;background:var(--dim);flex:none}
+#gps.wait i{background:var(--amber);animation:blink 1s infinite}#gps.ok i{background:var(--teal)}#gps.err i{background:var(--bad)}#gps.err{color:var(--bad)}
+@keyframes blink{50%{opacity:.25}}
+.bottom{display:flex;flex-direction:column;gap:8px}
+.log{min-height:80px;font-size:12.5px;color:var(--dim);display:flex;flex-direction:column;gap:3px;justify-content:flex-end}
+.log div:first-child{color:var(--ink)}
+.row{display:flex;gap:8px}
+button{pointer-events:auto;font:inherit;font-weight:600;color:var(--ink);background:var(--hud);backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:14px;padding:11px 10px;cursor:pointer;flex:1;min-width:0;white-space:nowrap}
+button:hover{border-color:rgba(255,255,255,.28)}
+button:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+button.on{background:var(--teal);color:#06231e;border-color:var(--teal)}
+#bMode.on{background:var(--amber);border-color:var(--amber);color:#2a1800}
+body.gps .simonly{display:none}
+.credit{font-size:10.5px;color:var(--dim);text-align:center;pointer-events:auto}.credit a{color:var(--dim)}
+#toast{position:fixed;z-index:1100;left:50%;top:40%;transform:translate(-50%,0);background:var(--amber);color:#2a1800;font-weight:700;padding:10px 18px;border-radius:30px;opacity:0;pointer-events:none;transition:opacity .3s,transform .6s;text-align:center}
+#toast.show{opacity:1;transform:translate(-50%,-16px)}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<canvas id="fx"></canvas>
+<div class="hud">
+  <div class="top card">
+    <div class="seg" role="group" aria-label="Movement source">
+      <button id="mSim" class="on" aria-pressed="true">Simulated Movement</button>
+      <button id="mGps" aria-pressed="false">Live GPS</button>
+    </div>
+    <div class="stats">
+      <div><b id="sDist">0.00</b><span>km traveled</span></div>
+      <div><b id="sHex">0</b><span>hexes unlocked</span></div>
+      <div><b id="sPct">0%</b><span>home zone</span></div>
+    </div>
+    <div class="sub">
+      <div><b id="sSpd">0.0</b> <span>km/h</span></div>
+      <div><span>Energy</span><div class="bar"><i id="eBar"></i></div></div>
+      <div style="text-align:right"><b id="sStreak">0</b> <span>streak</span></div>
+    </div>
+    <div id="gps" class="ok"><i></i><span id="gpsTxt">Simulated: WASD, arrows or tap the map</span></div>
+  </div>
+  <div class="bottom">
+    <div class="log" id="log"></div>
+    <div class="row simonly">
+      <button id="bRun">Walk</button>
+      <button id="bPatrol">Auto-Run Patrol</button>
+    </div>
+    <div class="row">
+      <button id="bCenter">Recenter</button>
+      <button id="bCoords">Coordinates: off</button>
+      <button id="bReset">Reset Map</button>
+    </div>
+    <div class="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+/* ============================================================
+   HEXSTRIDE GPS
+   - Hexes live in Web Mercator meters ("merc units"), so the grid is
+     global and stays glued to real streets at any zoom.
+   - Hex size is scaled by 1/cos(lat0) so hexes are ~S_M true meters
+     at the latitude where your territory was started.
+   - Player position `p` is in merc units. Sim input or GPS fixes move it.
+   ============================================================ */
+
+// ---- TUNING ----------------------------------------------------
+const S_M = 35;                  // hex size (center to corner) in true meters (~60 m wide)
+const SIM_SCALE = 8;             // simulated movement runs 8x real speed for fast testing
+const WALK_MPS = 1.5, RUN_MPS = 3.5;
+const CAPTURE_TIME = 0.55;       // seconds in reach to flip a hex
+const STREAK_WINDOW = 6;         // seconds between captures to keep streak
+const HOME_R = 1500;             // "home zone" radius in meters for the territory %
+const ACC_MAX = 40;              // ignore GPS fixes worse than this (meters)
+const MAX_JUMP_MPS = 15;         // ignore fixes implying faster travel (GPS glitches)
+const BASE = { radius: 30, regen: 6, drain: 16 };   // radius in true meters
+const DEFAULT_START = { lat: 50.8466, lng: 4.3528 };// sim start on a brand-new save
+const SAVE_KEY = "hexstride.v2";
+
+// Perks unlock at total-hex milestones. Add rows to iterate on progression.
+const PERKS = [
+  { at: 15,  text: "Wider reach +12 m",       fn: s => s.radius += 12 },
+  { at: 40,  text: "Faster recovery +50%",    fn: s => s.regen *= 1.5 },
+  { at: 80,  text: "Wider reach +12 m",       fn: s => s.radius += 12 },
+  { at: 150, text: "Efficient runner -35%",   fn: s => s.drain *= .65 },
+  { at: 300, text: "Wide area +16 m",         fn: s => s.radius += 16 },
+];
+
+// ---- PROJECTION + HEX MATH ----------------------------------------
+const SM = L.Projection.SphericalMercator, SQ3 = Math.sqrt(3);
+const toMerc = (lat, lng) => { const q = SM.project(L.latLng(lat, lng)); return { x: q.x, y: q.y }; };
+const toLatLng = (x, y) => SM.unproject(L.point(x, y));
+let K, SZ;                                        // merc units per true meter / hex size in merc units
+function setGrid(lat0) { st.lat0 = lat0; K = 1 / Math.cos(lat0 * Math.PI / 180); SZ = S_M * K; }
+const key = (q, r) => q + "," + r;
+const hexToM = (q, r) => ({ x: SZ * SQ3 * (q + r / 2), y: SZ * 1.5 * r });
+function mToHex(x, y) {
+  const fq = (SQ3 / 3 * x - y / 3) / SZ, fr = (2 / 3 * y) / SZ;
+  let rx = Math.round(fq), rz = Math.round(fr), ry = Math.round(-fq - fr);
+  const dx = Math.abs(rx - fq), dy = Math.abs(ry + fq + fr), dz = Math.abs(rz - fr);
+  if (dx > dy && dx > dz) rx = -ry - rz; else if (dy > dz) ry = -rx - rz; else rz = -rx - ry;
+  return { q: rx, r: rz };
+}
+const NEIGH = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+
+// ---- STATE ---------------------------------------------------------
+const $ = id => document.getElementById(id);
+let st;                          // persistent: {lat0,dist,perk,captured,home}
+let hexes, homeCount, stats;     // hexes: Map key -> {q,r,x,y}
+let p, target, patrol = false, run = false, showCoords = false, follow = true;
+let mode = "sim", energy = 100, tired = false, streak = 0, lastCap = -99, speedNow = 0;
+let progress = new Map(), flash = new Map(), pulses = [], particles = [], trail = [];
+let gp = null, lastFix = null, gpsId = null, gpsSpeed = 0, lastFixAt = 0, wakeLock = null;
+const keys = new Set(), cam = { x: 0, y: 0 };
+
+// ---- PERSISTENCE -----------------------------------------------------
+let dirty = false;
+function save() {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ ...st, hexes: [...hexes.keys()], p }));
+    dirty = false;
+  } catch (e) { /* storage full or blocked: game still works, just not saved */ }
+}
+function applyPerks() { stats = { ...BASE }; for (let i = 0; i < st.perk; i++) PERKS[i].fn(stats); }
+function addHex(q, r) {
+  const k = key(q, r); if (hexes.has(k)) return false;
+  const c = hexToM(q, r); hexes.set(k, { q, r, x: c.x, y: c.y });
+  if (st.home && Math.hypot(c.x - st.home.x, c.y - st.home.y) <= HOME_R * K) homeCount++;
+  dirty = true; return true;
+}
+function seed(x, y) {                              // starter cluster: one hex + 6 neighbours
+  const h = mToHex(x, y);
+  if (!st.home) { const c = hexToM(h.q, h.r); st.home = { x: c.x, y: c.y }; }
+  addHex(h.q, h.r); NEIGH.forEach(([a, b]) => addHex(h.q + a, h.r + b));
+}
+function newGame(lat, lng) {                       // fresh territory anchored at lat/lng
+  st = { lat0: lat, dist: 0, perk: 0, captured: 0, home: null };
+  setGrid(lat); hexes = new Map(); homeCount = 0;
+  p = toMerc(lat, lng); applyPerks(); seed(p.x, p.y); cam.x = p.x; cam.y = p.y;
+  progress.clear(); flash.clear(); trail = []; save();
+}
+function loadGame() {
+  let d = null; try { d = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) {}
+  if (!d || !d.hexes) return newGame(DEFAULT_START.lat, DEFAULT_START.lng);
+  st = { lat0: d.lat0, dist: d.dist || 0, perk: d.perk || 0, captured: d.captured || 0, home: d.home };
+  setGrid(st.lat0); hexes = new Map(); homeCount = 0;
+  d.hexes.forEach(k => { const [q, r] = k.split(",").map(Number); addHex(q, r); });
+  p = d.p || toMerc(DEFAULT_START.lat, DEFAULT_START.lng); applyPerks(); cam.x = p.x; cam.y = p.y; dirty = false;
+}
+
+// ---- MAP -------------------------------------------------------------------
+const map = L.map("map", { zoomControl: false, attributionControl: false, zoomAnimation: false, markerZoomAnimation: false,
+  doubleClickZoom: false, minZoom: 13, maxZoom: 19, zoomSnap: 1 });
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19 }).addTo(map);
+map.on("dragstart", () => { follow = false; $("bCenter").classList.remove("on"); });
+map.on("click", e => {                              // tap/click = waypoint (sim mode only)
+  if (mode !== "sim") return;
+  target = toMerc(e.latlng.lat, e.latlng.lng); patrol = false; syncUi();
+});
+
+// ---- INPUT / UI -----------------------------------------------------------
+addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  if (["arrowup","arrowdown","arrowleft","arrowright"," "].includes(k)) e.preventDefault();
+  if (k === " ") { run = !run; syncUi(); return; }
+  keys.add(k);
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+$("mSim").onclick = () => setMode("sim");
+$("mGps").onclick = () => setMode("gps");
+$("bRun").onclick = () => { run = !run; syncUi(); };
+$("bPatrol").onclick = () => { patrol = !patrol; target = null; syncUi(); };
+$("bCoords").onclick = () => { showCoords = !showCoords; syncUi(); };
+$("bCenter").onclick = () => { follow = true; syncUi(); };
+$("bReset").onclick = () => {
+  if (!confirm("Erase all unlocked hexes and start a new territory here?")) return;
+  const ll = toLatLng(p.x, p.y); newGame(ll.lat, ll.lng); $("log").innerHTML = ""; addLog("New territory started"); syncUi();
+};
+function syncUi() {
+  $("mSim").classList.toggle("on", mode === "sim"); $("mSim").setAttribute("aria-pressed", mode === "sim");
+  $("mGps").classList.toggle("on", mode === "gps"); $("mGps").setAttribute("aria-pressed", mode === "gps");
+  document.body.classList.toggle("gps", mode === "gps");
+  $("bRun").textContent = run ? "Run" : "Walk"; $("bRun").classList.toggle("on", run);
+  $("bPatrol").classList.toggle("on", patrol);
+  $("bCoords").textContent = "Coordinates: " + (showCoords ? "on" : "off"); $("bCoords").classList.toggle("on", showCoords);
+  $("bCenter").classList.toggle("on", follow);
+}
+function setStatus(cls, txt) { $("gps").className = cls; $("gpsTxt").textContent = txt; }
+function addLog(t) {
+  const d = document.createElement("div"); d.textContent = t; const l = $("log");
+  l.prepend(d); while (l.children.length > 5) l.lastChild.remove();
+}
+let toastT; function toast(t) { const e = $("toast"); e.textContent = t; e.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove("show"), 2200); }
+
+// ---- LIVE GPS ---------------------------------------------------------------
+function setMode(m) {
+  if (m === mode) return; mode = m; target = null; patrol = false;
+  if (m === "gps") startGps(); else stopGps();
+  syncUi();
+}
+function startGps() {
+  if (!navigator.geolocation) return setStatus("err", "This browser has no geolocation support.");
+  if (!window.isSecureContext) return setStatus("err", "GPS needs HTTPS. Open this file from an https:// address.");
+  setStatus("wait", "Searching for GPS…"); gp = null; lastFix = null; follow = true;
+  gpsId = navigator.geolocation.watchPosition(onFix, onGpsErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  keepAwake();
+}
+function stopGps() {
+  if (gpsId !== null) navigator.geolocation.clearWatch(gpsId); gpsId = null; gpsSpeed = 0;
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  setStatus("ok", "Simulated: WASD, arrows or tap the map");
+}
+async function keepAwake() { try { if (mode === "gps" && "wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); else save(); });
+function onGpsErr(e) {
+  const msg = { 1: "Location permission denied. Allow location for this site in your browser settings, then toggle Live GPS again.",
+    2: "Position unavailable. Move somewhere with a clearer sky view.", 3: "GPS timed out. Still trying…" }[e.code] || "GPS error.";
+  setStatus(e.code === 3 ? "wait" : "err", msg);
+}
+function onFix(pos) {
+  const c = pos.coords, now = pos.timestamp / 1000, acc = c.accuracy, m = toMerc(c.latitude, c.longitude);
+  if (acc > ACC_MAX) return setStatus("wait", "Weak signal ±" + Math.round(acc) + " m, waiting for ±" + ACC_MAX + " m");
+  if (lastFix) {                                    // glitch filter
+    const dm = Math.hypot(m.x - lastFix.x, m.y - lastFix.y) / K, dt = Math.max(.5, now - lastFix.t);
+    if (dm / dt > MAX_JUMP_MPS && lastFix.skips++ < 3) return;
+    if (dm > 2) { st.dist += dm / 1000; dirty = true; }
+    gpsSpeed = c.speed != null && !isNaN(c.speed) ? c.speed : dm / dt;
+  }
+  if (!gp) { p = { x: m.x, y: m.y }; cam.x = m.x; cam.y = m.y; ensureTerritory(m, c.latitude); }   // first fix: snap
+  gp = m; lastFix = { x: m.x, y: m.y, t: now, skips: 0 }; lastFixAt = performance.now() / 1000;
+  setStatus("ok", "GPS locked ±" + Math.round(acc) + " m");
+}
+// First GPS fix: re-anchor an untouched save here, or seed a new cluster if you're far from your territory.
+function ensureTerritory(m, lat) {
+  if (st.captured === 0) {
+    st.home = null; setGrid(lat); hexes = new Map(); homeCount = 0; seed(m.x, m.y); addLog("Territory anchored at your location");
+  } else {
+    let near = false; for (const h of hexes.values()) if (Math.hypot(h.x - m.x, h.y - m.y) < 20 * SZ) { near = true; break; }
+    if (!near) { seed(m.x, m.y); toast("New starting cluster here"); }
+  }
+  save();
+}
+
+// ---- GAME LOGIC ----------------------------------------------------------------
+// Called when a hex finishes capturing. Put new reward rules here.
+function capture(q, r, now) {
+  addHex(q, r); st.captured++; const k = key(q, r), c = hexToM(q, r);
+  progress.delete(k); flash.set(k, now); pulses.push({ x: c.x, y: c.y, t: 0 });
+  for (let i = 0; i < 16; i++) {
+    const a = Math.random() * 6.283, v = (6 + Math.random() * 20) * K;
+    particles.push({ x: c.x, y: c.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: .8, hue: Math.random() < .3 });
+  }
+  streak = now - lastCap < STREAK_WINDOW ? streak + 1 : 1; lastCap = now; energy = Math.min(100, energy + 3);
+  addLog("+1 hex at " + q + ", " + r + (streak > 1 ? "  (x" + streak + " streak)" : ""));
+  while (st.perk < PERKS.length && hexes.size >= PERKS[st.perk].at) {
+    PERKS[st.perk].fn(stats); toast("Perk: " + PERKS[st.perk].text); addLog("Perk unlocked: " + PERKS[st.perk].text); st.perk++;
+  }
+  save();
+}
+function pickPatrolTarget() {                       // nearest locked hex touching your territory
+  let best = null, bd = 1e12;
+  for (const h of hexes.values()) for (const [a, b] of NEIGH) {
+    if (hexes.has(key(h.q + a, h.r + b))) continue;
+    const c = hexToM(h.q + a, h.r + b), d = Math.hypot(c.x - p.x, c.y - p.y);
+    if (d < bd) { bd = d; best = c; }
+  }
+  return best;
+}
+
+function update(dt, now) {
+  let moving = false, v = 0;
+  if (mode === "sim") {
+    let dx = 0, dy = 0;
+    if (keys.has("w") || keys.has("arrowup")) dy += 1;      // +y is north in merc space
+    if (keys.has("s") || keys.has("arrowdown")) dy -= 1;
+    if (keys.has("a") || keys.has("arrowleft")) dx -= 1;
+    if (keys.has("d") || keys.has("arrowright")) dx += 1;
+    if (dx || dy) { target = null; if (patrol) { patrol = false; syncUi(); } }
+    else {
+      if (patrol && (!target || Math.hypot(target.x - p.x, target.y - p.y) < 3 * K || hexes.has(key(mToHex(target.x, target.y).q, mToHex(target.x, target.y).r)))) target = pickPatrolTarget();
+      if (target) { const tx = target.x - p.x, ty = target.y - p.y, d = Math.hypot(tx, ty); if (d < 2 * K && !patrol) target = null; else { dx = tx / d; dy = ty / d; } }
+    }
+    const len = Math.hypot(dx, dy); if (len) { dx /= len; dy /= len; } moving = len > 0;
+    if (energy <= 0) tired = true; else if (energy >= 25) tired = false;
+    const fast = (run || patrol) && !tired;
+    const maxV = (fast ? RUN_MPS : WALK_MPS) * SIM_SCALE * K;     // merc units / s
+    if (moving && fast) energy = Math.max(0, energy - stats.drain * dt); else energy = Math.min(100, energy + stats.regen * (moving ? 1 : 1.6) * dt);
+    const k = 1 - Math.exp(-8 * dt);
+    p.vx = (p.vx || 0) + (dx * maxV - (p.vx || 0)) * k; p.vy = (p.vy || 0) + (dy * maxV - (p.vy || 0)) * k;
+    p.x += p.vx * dt; p.y += p.vy * dt; v = Math.hypot(p.vx, p.vy) / K / SIM_SCALE;   // real-equivalent m/s
+    st.dist += v * dt / 1000; if (v > .02) dirty = true;
+    speedNow += (v * 3.6 - speedNow) * .2;
+  } else if (gp) {                                   // GPS: glide avatar toward the latest fix
+    const k = 1 - Math.exp(-6 * dt), ox = p.x, oy = p.y;
+    p.x += (gp.x - p.x) * k; p.y += (gp.y - p.y) * k; moving = Math.hypot(p.x - ox, p.y - oy) / dt / K > .3;
+    if (performance.now() / 1000 - lastFixAt > 6) gpsSpeed = 0;
+    energy = Math.min(100, energy + stats.regen * dt * (moving ? 1 : 1.6));
+    speedNow += (gpsSpeed * 3.6 - speedNow) * .1;
+  }
+  if (moving && (!trail.length || Math.hypot(trail.at(-1).x - p.x, trail.at(-1).y - p.y) > 3 * K)) { trail.push({ x: p.x, y: p.y }); if (trail.length > 60) trail.shift(); }
+
+  // Capture: any locked hex whose center is within reach fills its ring (GPS mode needs a live fix)
+  if (mode === "sim" || gp) {
+    const c0 = mToHex(p.x, p.y), reach = stats.radius * K, seen = new Set();
+    for (let dq = -3; dq <= 3; dq++) for (let dr = -3; dr <= 3; dr++) {
+      const q = c0.q + dq, r = c0.r + dr, k = key(q, r); if (hexes.has(k)) continue;
+      const c = hexToM(q, r);
+      if (Math.hypot(c.x - p.x, c.y - p.y) <= reach) {
+        seen.add(k); const pr = (progress.get(k) || 0) + dt / CAPTURE_TIME;
+        if (pr >= 1) capture(q, r, now); else progress.set(k, pr);
+      }
+    }
+    for (const [k, pr] of progress) if (!seen.has(k)) { const n = pr - dt * 1.5; n <= 0 ? progress.delete(k) : progress.set(k, n); }
+  }
+  if (now - lastCap > STREAK_WINDOW) streak = 0;
+  pulses.forEach(o => o.t += dt); pulses = pulses.filter(o => o.t < .9);
+  particles.forEach(o => { o.x += o.vx * dt; o.y += o.vy * dt; o.vx *= .96; o.vy *= .96; o.life -= dt; }); particles = particles.filter(o => o.life > 0);
+  if (dirty && Math.floor(now) % 5 === 0 && now - saveT > 2) { save(); saveT = now; }
+
+  // Camera follows the player (smoothly) until you drag the map
+  if (follow) {
+    const k = 1 - Math.exp(-5 * dt); cam.x += (p.x - cam.x) * k; cam.y += (p.y - cam.y) * k;
+    const ll = toLatLng(cam.x, cam.y), cur = map.getCenter();
+    if (Math.abs(ll.lat - cur.lat) + Math.abs(ll.lng - cur.lng) > 1e-9) map.setView(ll, map.getZoom(), { animate: false });
+  }
+}
+let saveT = 0;
+
+// ---- RENDERING (canvas overlay, hexes projected from merc units) ---------------------
+const cv = $("fx"), ctx = cv.getContext("2d"); let W, H, DPR;
+function resize() { DPR = Math.min(2, devicePixelRatio || 1); W = innerWidth; H = innerHeight; cv.width = W * DPR; cv.height = H * DPR; map.invalidateSize(); }
+addEventListener("resize", resize);
+const CORN = [...Array(6)].map((_, i) => { const a = Math.PI / 180 * (60 * i - 30); return [Math.cos(a), Math.sin(a)]; });
+
+function draw(now) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.clearRect(0, 0, W, H);
+  if (!map.getSize().x) return;
+  // merc -> screen is linear: sx = o.x + x*ppm, sy = o.y - y*ppm
+  const z = map.getZoom(), ppm = map.options.crs.scale(z) / (2 * Math.PI * 6378137), o = map.latLngToContainerPoint([0, 0]);
+  const sx = x => o.x + x * ppm, sy = y => o.y - y * ppm, size = SZ * ppm - 1;
+  const hexPath = (cx, cy, s) => { CORN.forEach(([a, b], i) => i ? ctx.lineTo(cx + a * s, cy + b * s) : (ctx.moveTo(cx + a * s, cy + b * s))); ctx.closePath(); };
+  const onScreen = (x, y, m) => { const a = sx(x), b = sy(y); return a > -m && a < W + m && b > -m && b < H + m; };
+
+  // 1) fog over everything, then punch out unlocked hexes
+  ctx.fillStyle = "rgba(7,12,24,.55)"; ctx.fillRect(0, 0, W, H);
+  // faint grid on the fog (skipped when hexes get tiny)
+  if (size > 11) {
+    const a = mToHex((-o.x) / ppm, o.y / ppm), b = mToHex((W - o.x) / ppm, (o.y - H) / ppm), c = mToHex((-o.x) / ppm, (o.y - H) / ppm), d = mToHex((W - o.x) / ppm, o.y / ppm);
+    const rMin = Math.min(a.r, b.r, c.r, d.r) - 1, rMax = Math.max(a.r, b.r, c.r, d.r) + 1, qMin = Math.min(a.q, b.q, c.q, d.q) - 2, qMax = Math.max(a.q, b.q, c.q, d.q) + 2;
+    if ((rMax - rMin) * (qMax - qMin) < 8000) {
+      ctx.beginPath();
+      for (let r = rMin; r <= rMax; r++) for (let q = qMin; q <= qMax; q++) { const m = hexToM(q, r); if (onScreen(m.x, m.y, size * 2)) hexPath(sx(m.x), sy(m.y), size); }
+      ctx.strokeStyle = "rgba(150,175,215,.22)"; ctx.lineWidth = 1; ctx.stroke();
+    }
+  }
+  ctx.beginPath();
+  for (const h of hexes.values()) if (onScreen(h.x, h.y, size * 2)) hexPath(sx(h.x), sy(h.y), size);
+  ctx.globalCompositeOperation = "destination-out"; ctx.fillStyle = "rgba(0,0,0,.92)"; ctx.fill();
+  ctx.globalCompositeOperation = "source-over"; ctx.fillStyle = "rgba(45,226,196,.13)"; ctx.fill();
+  ctx.strokeStyle = "rgba(45,226,196,.75)"; ctx.lineWidth = 1.5; ctx.stroke();
+  for (const [k, t] of flash) {                      // capture flash
+    const h = hexes.get(k), a = 1 - (now - t) / 1.2; if (!h || a <= 0) { flash.delete(k); continue; }
+    ctx.beginPath(); hexPath(sx(h.x), sy(h.y), size); ctx.fillStyle = `rgba(200,255,245,${a * .6})`; ctx.fill();
+  }
+  // 2) capture rings
+  for (const [k, pr] of progress) {
+    const [q, r] = k.split(",").map(Number), c = hexToM(q, r), x = sx(c.x), y = sy(c.y);
+    ctx.beginPath(); hexPath(x, y, size); ctx.fillStyle = `rgba(45,226,196,${pr * .3})`; ctx.fill();
+    ctx.strokeStyle = "#ffb547"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, y, Math.max(6, size * .35), -1.571, -1.571 + pr * 6.283); ctx.stroke();
+  }
+  // 3) coordinates
+  if (showCoords && size > 20) {
+    ctx.font = "10px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const h of hexes.values()) if (onScreen(h.x, h.y, 0)) { ctx.fillStyle = "rgba(230,255,250,.9)"; ctx.fillText(h.q + "," + h.r, sx(h.x), sy(h.y)); }
+  }
+  // 4) trail, waypoint, pulses, particles
+  ctx.lineWidth = 3; for (let i = 1; i < trail.length; i++) { ctx.strokeStyle = `rgba(255,181,71,${i / trail.length * .6})`; ctx.beginPath(); ctx.moveTo(sx(trail[i - 1].x), sy(trail[i - 1].y)); ctx.lineTo(sx(trail[i].x), sy(trail[i].y)); ctx.stroke(); }
+  if (target && mode === "sim" && !patrol) { ctx.strokeStyle = "#ffb547"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(sx(target.x), sy(target.y), 8 + Math.sin(now * 6) * 2, 0, 6.283); ctx.stroke(); }
+  for (const o of pulses) { const k = o.t / .9; ctx.strokeStyle = `rgba(160,255,235,${1 - k})`; ctx.lineWidth = 3 * (1 - k) + 1; ctx.beginPath(); hexPath(sx(o.x), sy(o.y), size * (.6 + k * 1.1)); ctx.stroke(); }
+  for (const o of particles) { ctx.globalAlpha = o.life / .8; ctx.fillStyle = o.hue ? "#ffb547" : "#7bffe9"; ctx.beginPath(); ctx.arc(sx(o.x), sy(o.y), 2.5, 0, 6.283); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  // 5) accuracy circle (GPS), reach ring, avatar
+  const px = sx(p.x), py = sy(p.y);
+  if (mode === "gps" && lastFix) { ctx.fillStyle = "rgba(90,160,255,.08)"; ctx.beginPath(); ctx.arc(px, py, Math.min(ACC_MAX, 30) * K * ppm, 0, 6.283); ctx.fill(); }
+  ctx.setLineDash([5, 7]); ctx.strokeStyle = "rgba(255,181,71,.6)"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(px, py, stats.radius * K * ppm, 0, 6.283); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = "rgba(255,181,71,.28)"; ctx.beginPath(); ctx.arc(px, py, 16 * (1 + Math.sin(now * 4) * .12), 0, 6.283); ctx.fill();
+  ctx.fillStyle = "#ffb547"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(px, py, 8, 0, 6.283); ctx.fill(); ctx.stroke();
+}
+
+// ---- HUD + LOOP ---------------------------------------------------------------------
+let hudT = 0;
+function updateHud(now) {
+  if (now - hudT < .1) return; hudT = now;
+  const total = Math.PI * HOME_R * HOME_R / (1.5 * SQ3 * S_M * S_M);          // hexes that fit in the home zone
+  $("sDist").textContent = st.dist.toFixed(2); $("sHex").textContent = hexes.size;
+  $("sPct").textContent = Math.min(100, homeCount / total * 100).toFixed(1) + "%";
+  $("sSpd").textContent = speedNow.toFixed(1); $("sStreak").textContent = streak;
+  const b = $("eBar"); b.style.width = energy + "%"; b.style.background = tired ? "#ff6b6b" : energy < 30 ? "#ffb547" : "#2de2c4";
+}
+let last = performance.now();
+function frame(t) {
+  const dt = Math.min(.05, (t - last) / 1000); last = t; const now = t / 1000;
+  update(dt, now); draw(now); updateHud(now); requestAnimationFrame(frame);
+}
+addEventListener("beforeunload", save);
+loadGame(); resize(); map.setView(toLatLng(p.x, p.y), 18); syncUi();
+if (!$("log").children.length) addLog(hexes.size > 7 ? "Welcome back: " + hexes.size + " hexes saved" : "Walk to the edge of the light to unlock hexes");
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
